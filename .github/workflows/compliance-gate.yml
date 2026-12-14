@@ -18,6 +18,7 @@ jobs:
       issues: write
       pull-requests: write
       security-events: write
+      id-token: write
 
     steps:
       - name: Checkout code
@@ -85,24 +86,40 @@ jobs:
           sarif_file: compliance_gate_output/merged.sarif
           category: compliance-gate
 
-      - name: Upload evidence store artifacts
-        id: upload_evidence
-        if: always()
-        uses: actions/upload-artifact@v4
+      # Evidence goes to Artifact Registry, not GitHub artifact storage (90-day retention):
+      # PromptExecution/infrastructure terraform/google/ci-artifacts.tf. Fork PRs get no OIDC token.
+      - name: Authenticate to Google Cloud
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: google-github-actions/auth@v2
         with:
-          name: compliance-evidence
-          path: |
-            compliance_gate_output/
-            agent_facts.json
-            agent_facts.stderr
-          retention-days: 90
+          workload_identity_provider: projects/308167228204/locations/global/workloadIdentityPools/github-pool/providers/github-pe-ci
+
+      - name: Set up gcloud
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Store compliance evidence
+        id: upload_evidence
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          version="${GITHUB_SHA::12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          files=()
+          for f in compliance_gate_output agent_facts.json agent_facts.stderr; do
+            if [ -e "$f" ]; then files+=("$f"); fi
+          done
+          tar czf "$RUNNER_TEMP/compliance-evidence.tar.gz" "${files[@]}"
+          gcloud artifacts generic upload --project=promptexecution --location=australia-southeast2 \
+            --repository=pe-ci-artifacts --package=reqif-opa-mcp-compliance-evidence --version="$version" \
+            --source="$RUNNER_TEMP/compliance-evidence.tar.gz"
+          echo "ref=pe-ci-artifacts / reqif-opa-mcp-compliance-evidence / $version" >> "$GITHUB_OUTPUT"
+          echo "Compliance evidence: Artifact Registry pe-ci-artifacts, package reqif-opa-mcp-compliance-evidence, version $version" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Comment on PR with compliance results
         if: github.event_name == 'pull_request' && always()
         uses: actions/github-script@v7
         env:
           WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          EVIDENCE_ARTIFACT_URL: ${{ steps.upload_evidence.outputs.artifact-url }}
+          EVIDENCE_REF: ${{ steps.upload_evidence.outputs.ref }}
         with:
           script: |
             const fs = require('fs');
@@ -138,7 +155,7 @@ jobs:
             const total = results.length;
             const statusIcon = summary.gate_status === 'passed' ? '✅' : '❌';
             const workflowRunUrl = process.env.WORKFLOW_RUN_URL;
-            const evidenceArtifactUrl = process.env.EVIDENCE_ARTIFACT_URL;
+            const evidenceRef = process.env.EVIDENCE_REF;
 
             const formatIssues = (title, issues) => {
               if (!issues || issues.length === 0) {
@@ -159,9 +176,9 @@ jobs:
 
             const links = [
               `- [Workflow run](${workflowRunUrl})`,
-              evidenceArtifactUrl
-                ? `- [Compliance evidence artifact](${evidenceArtifactUrl})`
-                : '- Compliance evidence artifact: not available for this run',
+              evidenceRef
+                ? `- Compliance evidence (Artifact Registry): ${evidenceRef}`
+                : '- Compliance evidence: not stored for this run',
             ].join('\n');
 
             const comment = `## ${statusIcon} Compliance Gate Results
@@ -195,7 +212,7 @@ jobs:
             **Artifacts and run links:**
             ${links}
 
-            The compliance evidence artifact contains the complete SARIF reports, summary JSON, and evidence bundle for this run.
+            The compliance evidence archive contains the complete SARIF reports, summary JSON, and evidence bundle for this run.
             `;
 
             await github.rest.issues.createComment({
