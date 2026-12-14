@@ -26,7 +26,7 @@ env:
 
 jobs:
   build-and-push:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_DOCKER || '"pe-gke-dind"') }}
     
     permissions:
       contents: read
@@ -135,7 +135,7 @@ jobs:
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
 
   build-ingest-full:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_DOCKER || '"pe-gke-dind"') }}
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.build_ingest_full)
     permissions:
       contents: read

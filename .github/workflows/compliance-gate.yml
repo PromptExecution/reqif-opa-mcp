@@ -11,7 +11,7 @@ env:
 
 jobs:
   compliance-gate:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"pe-gke-spot"') }}
 
     permissions:
       contents: read
@@ -37,8 +37,10 @@ jobs:
         run: |
           curl -L -o opa https://openpolicyagent.org/downloads/latest/opa_linux_amd64
           chmod +x opa
-          sudo mv opa /usr/local/bin/
-          opa version
+          mkdir -p "$RUNNER_TEMP/bin"
+          mv opa "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/opa" version
 
       - name: Install project dependencies
         run: uv sync
